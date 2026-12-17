@@ -18,7 +18,7 @@ const http = require("http"),
   { readTags } = require("./tags.js"),
   { __wbReminders } = require("./reminders.js");
 
-const VERSION = "1.40.0";
+const VERSION = "1.41.0";
 const HOME = process.env.WB_HUB_HOME || path.join(__dirname, "..");
 const CONF = process.env.WB_HUB_CONFIG || path.join(HOME, "hub.json");
 const APP = "https://tonystarkofficial1111-web.github.io";
@@ -1835,7 +1835,8 @@ async function bizRoute(req, res, what) {
     }
     const prevEd = (S.bizEdits || []).find((x) => x.slug === co.slug);
     S.bizEdits = (S.bizEdits || []).filter((x) => x.slug !== co.slug);
-    S.bizEdits.push({ id: id36(), slug: co.slug, name: co.name, by: who.email, at: Date.now(), fields: f, logo, media, ad: prevEd && prevEd.ad });
+    // (1.41.0) a new send replaces the one waiting for approval; a logo sent before and not replaced stays with it
+    S.bizEdits.push({ id: id36(), slug: co.slug, name: co.name, by: who.email, at: Date.now(), fields: f, logo: logo || (prevEd && prevEd.logo) || "", media, ad: prevEd && prevEd.ad });
     pubSave();
     pubEvent("form", "Edit to check: " + co.name, "The business changed its card. Check it on the Rig tab, then publish.", "biz");
     return json(res, 200, { ok: !0 });
