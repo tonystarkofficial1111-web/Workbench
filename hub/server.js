@@ -18,7 +18,7 @@ const http = require("http"),
   { readTags } = require("./tags.js"),
   { __wbReminders } = require("./reminders.js");
 
-const VERSION = "1.39.0";
+const VERSION = "1.40.0";
 const HOME = process.env.WB_HUB_HOME || path.join(__dirname, "..");
 const CONF = process.env.WB_HUB_CONFIG || path.join(HOME, "hub.json");
 const APP = "https://tonystarkofficial1111-web.github.io";
@@ -1312,7 +1312,7 @@ function pubData() {
     inbox: C.inbox && C.inboxUrl ? C.inboxUrl : "",
     google: (C.google && C.google.clientId) || "",
     trails: (S.trails || []).filter((t) => t.on !== !1 && t.stops.length >= 2).map((t) => ({ id: t.id, title: t.title, desc: t.desc || "", reward: t.reward || "", stops: t.stops.filter((x) => live.some((c) => c.slug === x)) })),
-    support: S.support && (S.support.email || (S.support.links || []).length || S.support.cost) ? { email: S.support.email || "", links: S.support.links || [], cost: S.support.cost || "", costNote: S.support.costNote || "" } : null,
+    support: S.support && (S.support.email || (S.support.links || []).length || S.support.cost) ? { email: S.support.email || "", links: S.support.links || [], cost: S.support.cost || "", costNote: S.support.costNote || "", costRate: S.support.costRate || 0, costFrom: S.support.costFrom || 0 } : null,
     supporters: (S.supporters || []).filter((x) => x.on !== !1).sort((a, b) => b.amount - a.amount || a.at - b.at).slice(0, 100).map((x) => ({ n: x.anon ? "Anonymous" : x.name, a: x.amount })),
     today: S.dayCo && live.some((c) => c.slug === S.dayCo.slug) ? S.dayCo : null,
     // (1.34.0) the company of the week: the paid or chosen booking for this week, else nothing (the website then takes turns)
@@ -3241,7 +3241,14 @@ async function route(req, res) {
         if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return fail(res, 400, "That email doesn't look right.");
         // (1.32.0) one line the owner writes about what Workbench has cost so far; the site shows it beside the logo
         // (1.33.0) the figure (a short text such as $412) and what it means, both written by the owner
-        S.support = { email: em, links, cost: clip(b.cost, 24).replace(/\s+/g, " ").trim(), costNote: clip(b.costNote, 320).replace(/\s+/g, " ").trim(), weekInfo: clip(b.weekInfo, 500).trim() };
+        // (1.40.0) and it can count up by itself: so much every hour (costRate) since costFrom; each device works out the figure
+        // now. The clock starts again when the figure or the rate changes (the page sends the figure as it showed then).
+        const cost = clip(b.cost, 24).replace(/\s+/g, " ").trim(),
+          rate = Math.min(1000, Math.max(0, Math.round((Number(b.costRate) || 0) * 100) / 100)),
+          was = S.support || {},
+          on = rate > 0 && /\d/.test(cost),
+          keep = on && !b.costRestart && was.costFrom > 0 && was.cost === cost && was.costRate === rate;
+        S.support = { email: em, links, cost, costNote: clip(b.costNote, 320).replace(/\s+/g, " ").trim(), weekInfo: clip(b.weekInfo, 500).trim(), costRate: on ? rate : 0, costFrom: on ? (keep ? was.costFrom : Date.now()) : 0 };
       } else return fail(res, 400, "Unknown.");
       pubSave();
       return json(res, 200, pubView(u));
