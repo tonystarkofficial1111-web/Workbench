@@ -18,7 +18,7 @@ const http = require("http"),
   { readTags } = require("./tags.js"),
   { __wbReminders } = require("./reminders.js");
 
-const VERSION = "1.41.0";
+const VERSION = "1.42.0";
 const HOME = process.env.WB_HUB_HOME || path.join(__dirname, "..");
 const CONF = process.env.WB_HUB_CONFIG || path.join(HOME, "hub.json");
 const APP = "https://tonystarkofficial1111-web.github.io";
@@ -1311,6 +1311,8 @@ function pubData() {
     at: Date.now(),
     inbox: C.inbox && C.inboxUrl ? C.inboxUrl : "",
     google: (C.google && C.google.clientId) || "",
+    // (1.42.0) Wrapped's Spotify sign-in: the Client ID of the owner's Spotify app (not a secret)
+    spotify: (C.spotify && C.spotify.clientId) || "",
     trails: (S.trails || []).filter((t) => t.on !== !1 && t.stops.length >= 2).map((t) => ({ id: t.id, title: t.title, desc: t.desc || "", reward: t.reward || "", stops: t.stops.filter((x) => live.some((c) => c.slug === x)) })),
     support: S.support && (S.support.email || (S.support.links || []).length || S.support.cost) ? { email: S.support.email || "", links: S.support.links || [], cost: S.support.cost || "", costNote: S.support.costNote || "", costRate: S.support.costRate || 0, costFrom: S.support.costFrom || 0 } : null,
     supporters: (S.supporters || []).filter((x) => x.on !== !1).sort((a, b) => b.amount - a.amount || a.at - b.at).slice(0, 100).map((x) => ({ n: x.anon ? "Anonymous" : x.name, a: x.amount })),
@@ -4029,6 +4031,21 @@ async function route(req, res) {
       writeJson(CONF, C);
       pubSave();
       return json(res, 200, { clientId: cid, maxEach: acctMaxEach(), maxTotal: acctMaxTotal() });
+    }
+    // (1.42.0) the Spotify app's Client ID for Wrapped's sign-in
+    case "/api/wrapped/config": {
+      if (!owner) return fail(res, 403, "Only the owner.");
+      if (M === "GET") return json(res, 200, { spotifyId: (C.spotify && C.spotify.clientId) || "" });
+      if (M !== "POST") break;
+      if (!rigCtl(req, a)) return ctlNo(res);
+      const b = await jsonBody(req, 1000),
+        sid = String(b.spotifyId || "").trim().toLowerCase();
+      if (sid && !/^[0-9a-f]{32}$/.test(sid)) return fail(res, 400, "That doesn't look like a Spotify Client ID (32 letters and numbers, from your app's Settings).");
+      C.spotify = Object.assign({}, C.spotify, { clientId: sid });
+      writeJson(CONF, C);
+      pubSave();
+      log("Spotify sign-in for Wrapped", sid ? "set" : "turned off");
+      return json(res, 200, { spotifyId: sid });
     }
     case "/api/accounts/del": {
       if (!owner) return fail(res, 403, "Only the owner.");

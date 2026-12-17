@@ -1,8 +1,8 @@
 {
- "version": "1.41.0",
- "app": "8.56.0",
+ "version": "1.42.0",
+ "app": "8.57.0",
  "files": {
-  "server.js": "b65a7ad6851455ad2ac3e757711b0f5509245a7a5abeefba08b86fd45ce385ff",
+  "server.js": "e5654d379469291b87e2cfe1ec3faaa61fe4fb0d640f04520d9efaf78e2af00b",
   "browser.js": "d98ed2f95109692d93b791fe4079beec073b56765fad8e1dc9944f5ad5420751",
   "README.md": "69169c6108ccc12aafcfbcf35fb715840222d10ec5f6d733ce1bf2c207c5b53e",
   "hub.ico": "877b7befcb15c507262b8b092545b740875f110d736193d21251d30e0aa6fdb2",
