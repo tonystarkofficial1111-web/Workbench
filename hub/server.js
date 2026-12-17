@@ -18,7 +18,7 @@ const http = require("http"),
   { readTags } = require("./tags.js"),
   { __wbReminders } = require("./reminders.js");
 
-const VERSION = "1.38.1";
+const VERSION = "1.39.0";
 const HOME = process.env.WB_HUB_HOME || path.join(__dirname, "..");
 const CONF = process.env.WB_HUB_CONFIG || path.join(HOME, "hub.json");
 const APP = "https://tonystarkofficial1111-web.github.io";
@@ -919,10 +919,12 @@ function cpuNow() {
   return sum;
 }
 async function cpuBusy() {
-  let a = cpuPrev;
-  if (!a || Date.now() - a.at > 30000) ((a = Object.assign(cpuNow(), { at: Date.now() })), await new Promise((z) => setTimeout(z, 400)));
+  let a = cpuPrev,
+    fresh = !1;
+  if (!a || Date.now() - a.at > 30000) ((a = Object.assign(cpuNow(), { at: Date.now() })), (fresh = !0), await new Promise((z) => setTimeout(z, 400)));
   const b = Object.assign(cpuNow(), { at: Date.now() });
-  if (b.at - a.at < 400) return cpuPrev.pct;
+  // a timer can wake a millisecond early, so a fresh look is always measured (it used to read the last result, which did not exist yet)
+  if (!fresh && b.at - a.at < 400 && a.pct != null) return a.pct;
   const pct = b.all > a.all ? Math.max(0, Math.min(100, Math.round((100 * (1 - (b.idle - a.idle) / (b.all - a.all))) * 10) / 10)) : 0;
   cpuPrev = Object.assign(b, { pct });
   return pct;
@@ -2196,6 +2198,91 @@ function pairUse(req, b) {
   } catch {}
   return { key: key.key, url: C.inboxUrl ? C.inboxUrl + "/k/" + key.key : "", token, user: pub(u), device: { id: d.id, name: d.name }, name: C.name, remote: !!d.remote };
 }
+// ---- share codes (1.39.0): the owner shares the rig with a friend by one short code ---------------------------------
+// Made on the rig for one person (by name). It says what they get: the AI always; with "hub" a Hub account (music,
+// videos, saves, the chat), and when ticked, Work and the rig's browser. It works for so many devices (1 unless the owner
+// says more) and runs out after so many days (1 unless the owner says more, 30 at most). The rig keeps only a scramble
+// (SHA-256) of each secret, so a copy of share.json can't be used to join. Workbench turns the secret into the code
+// people send (scrambled, with a check that catches a typo); the rig only ever sees the secret itself.
+let SHR = null;
+const shrLoad = () => (SHR = SHR || readJson(hubf("share.json"), { codes: [] })),
+  shrSave = () => writeJson(hubf("share.json"), SHR),
+  shrTries = new Map(),
+  shrInt = (v, lo, hi, d) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  },
+  shrBase = () => (C.inbox && C.inboxUrl ? C.inboxUrl : "");
+const shareView = (c) => ({ id: c.id, name: c.name, at: c.at, exp: c.exp, uses: c.uses, used: c.used, hub: !!c.hub, work: !!c.work, browser: !!c.browser, ended: c.ended || 0, joins: (c.joins || []).slice(-10) });
+function shareNew(b) {
+  const name = clip(b.name, 40);
+  if (!name) throw Object.assign(new Error("Write the name of the person it's for."), { code: 400 });
+  const owner = U.users.find((x) => x.role === "owner");
+  if (owner && owner.name.toLowerCase() === name.toLowerCase()) throw Object.assign(new Error("That's your own name. Write the name of the person it's for."), { code: 400 });
+  if (!shrBase()) throw Object.assign(new Error("Open the inbox first (Manage the rig → Web page): friends reach the rig through it."), { code: 400 });
+  const S = shrLoad(),
+    now = Date.now();
+  // codes that ran out more than 30 days ago are forgotten
+  S.codes = S.codes.filter((c) => c.exp > now - 30 * 864e5);
+  if (S.codes.filter((c) => !c.ended && c.exp > now && c.used < c.uses).length >= 50) throw Object.assign(new Error("50 codes are waiting already. End some first."), { code: 400 });
+  const secret = crypto.randomBytes(12).toString("base64url"),
+    hub = b.hub !== !1,
+    c = { id: id36(), name, hash: sha("wbs1:" + secret), at: now, exp: now + shrInt(b.days, 1, 30, 1) * 864e5, uses: shrInt(b.uses, 1, 10, 1), used: 0, hub, work: hub && !!b.work, browser: hub && !!b.browser, joins: [] };
+  S.codes.unshift(c);
+  S.codes.length = Math.min(S.codes.length, 200);
+  shrSave();
+  log("Share code made for", name);
+  return { secret, base: shrBase(), code: shareView(c), codes: S.codes.map(shareView) };
+}
+function shareUse(req, b) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim(),
+    now = Date.now(),
+    t = (shrTries.get(ip) || []).filter((x) => now - x < 600000);
+  if (t.length >= 8) throw Object.assign(new Error("Too many tries. Wait 10 minutes."), { code: 429 });
+  const no = (m) => {
+    t.push(now);
+    shrTries.set(ip, t);
+    shrTries.size > 5000 && shrTries.clear();
+    return Object.assign(new Error(m), { code: 400 });
+  };
+  const s = String(b.s || ""),
+    h = /^[A-Za-z0-9_-]{16}$/.test(s) ? sha("wbs1:" + s) : "",
+    S = shrLoad(),
+    c = h && S.codes.find((x) => safeEq(x.hash, h));
+  if (!c) throw no("That code isn't right. Ask for a new one.");
+  if (c.ended) throw no("The owner ended this code. Ask for a new one.");
+  if (c.exp < now) throw no("This code ran out. Ask for a new one.");
+  if (c.used >= c.uses) throw no("This code was used already. Ask for a new one.");
+  const dev = clip(b.device, 60) || "Device",
+    R = remLoad(),
+    key = { id: id36(), name: dev + " · " + c.name, key: "wbk_" + crypto.randomBytes(24).toString("base64url"), at: now, used: now, full: !!c.hub, share: c.id, who: c.name },
+    out = { key: key.key, url: C.inboxUrl ? C.inboxUrl + "/k/" + key.key : "", name: C.name, who: c.name, hub: !!c.hub };
+  if (c.hub) {
+    let u = U.users.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+    if (u && u.role === "owner") throw no("That code can't be used.");
+    // a new person gets a PIN nobody knows: this device signs in with the code; a New PIN from the owner adds name-and-PIN sign-in
+    u || (u = addUser(c.name, String(10000000 + (crypto.randomBytes(4).readUInt32BE(0) % 90000000)), "member", c.work));
+    c.work && (u.work = !0);
+    c.browser && (u.browser = !0);
+    saveUsers();
+    const token = crypto.randomBytes(32).toString("base64url"),
+      d = { id: id36(), user: u.id, name: dev, tokenHash: sha(token), created: now, seen: now, push: null, notify: !0, via: out.url, share: c.id };
+    key.user = u.id;
+    DV.devices.push(d);
+    saveDevices();
+    Object.assign(out, { token, user: pub(u), device: { id: d.id, name: d.name } });
+  }
+  R.keys.push(key);
+  writeJson(hubf("remote.json"), R);
+  c.used++;
+  c.joins = (c.joins || []).concat({ at: now, device: dev }).slice(-20);
+  shrSave();
+  log("Joined with a share code:", c.name, "on", dev);
+  try {
+    pubEvent("device", c.name + " joined with a share code", "on " + dev + (c.hub ? "" : " · the AI only"));
+  } catch {}
+  return out;
+}
 // ---- "use from anywhere" (1.5.0): the same Funnel address, plus a key made on the rig, in the path:
 // https://rig.<tailnet>.ts.net:8443/k/<key>. The key alone lets a device chat with the AI (no
 // Tailscale needed); a key that allows it also lets the device sign in with a name and PIN and use
@@ -2215,7 +2302,7 @@ function remoteView() {
     base = C.inbox && C.inboxUrl ? C.inboxUrl : "",
     owners = new Set(U.users.filter((x) => x.role === "owner").map((x) => x.id));
   return {
-    anywhere: { on: !!base, base, keys: R.keys.map((k) => ({ id: k.id, name: k.name, at: k.at, used: k.used || 0, full: !!k.full, url: base ? base + "/k/" + k.key : "" })) },
+    anywhere: { on: !!base, base, keys: R.keys.map((k) => ({ id: k.id, name: k.name, at: k.at, used: k.used || 0, full: !!k.full, url: base ? base + "/k/" + k.key : "", share: !!k.share, who: k.who || "", user: k.user || "" })) },
     remotes: DV.devices.filter((d) => owners.has(d.user) && (d.remote || d.pairReq)).map((d) => ({ id: d.id, name: d.name, seen: d.seen || 0, remote: !!d.remote, at: d.remote ? d.remote.at : 0, pairReq: d.pairReq || 0 })),
   };
 }
@@ -2270,6 +2357,7 @@ async function inboxRoute(req, res) {
     return json(res, 200, { ok: !0 });
   }
   if (req.method === "POST" && url.pathname === "/pair") return json(res, 200, pairUse(req, await jsonBody(req, 2000)));
+  if (req.method === "POST" && url.pathname === "/share") return json(res, 200, shareUse(req, await jsonBody(req, 2000)));
   if (req.method === "POST" && /^\/acct\/(google|load|save|delete|ping)$/.test(url.pathname)) return acctRoute(req, res, url.pathname.slice(6));
   if (req.method === "POST" && /^\/biz\/(me|apply|claim|link|save|week|ad|adsave|pic)$/.test(url.pathname)) return bizRoute(req, res, url.pathname.slice(5));
   if (req.method === "POST" && url.pathname === "/biz/up") return bizUp(req, res, url);
@@ -3335,6 +3423,10 @@ async function route(req, res) {
         // their devices are signed out; their music, videos and saves stay in Users\<name> on the rig
         U.users = U.users.filter((y) => y !== x);
         DV.devices = DV.devices.filter((d) => d.user !== x.id);
+        // (1.39.0) and the keys their share codes made stop working
+        const RK = remLoad(),
+          nk = RK.keys.filter((k) => k.user !== x.id);
+        nk.length !== RK.keys.length && ((RK.keys = nk), writeJson(hubf("remote.json"), RK));
         for (const c of live) c.user === x && (c.res.end(), live.delete(c));
         saveUsers();
         saveDevices();
@@ -3601,6 +3693,22 @@ async function route(req, res) {
       const T = trfLoad(),
         S = pubLoad();
       return json(res, 200, { days: T.days, companies: S.companies.map((c) => ({ slug: c.slug, name: c.name })), forms: S.forms.map((f) => ({ slug: f.slug, title: f.title })) });
+    }
+    case "/api/share": {
+      // (1.39.0) share codes: make one, list them, end one or forget it
+      if (!rigAdmin(req, a)) return adminNo(res);
+      if (M === "GET") return json(res, 200, { codes: shrLoad().codes.map(shareView), base: shrBase() });
+      if (M !== "POST") break;
+      const b = await jsonBody(req, 2000);
+      if (b.end) {
+        const S = shrLoad(),
+          c = S.codes.find((x) => x.id === b.end);
+        if (!c) return fail(res, 404, "No such code.");
+        b.forget ? (S.codes = S.codes.filter((x) => x !== c)) : (c.ended = Date.now());
+        shrSave();
+        return json(res, 200, { codes: S.codes.map(shareView), base: shrBase() });
+      }
+      return json(res, 200, shareNew(b));
     }
     case "/api/pair/new": {
       if (!rigAdmin(req, a)) return adminNo(res);
